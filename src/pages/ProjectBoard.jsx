@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { useParams } from "react-router-dom";
 import { useTaskStore } from "@/store/useTaskStore";
 import { useWorkspaceStore } from "@/store/useWorkspaceStore";
+import { DragDropContext, Droppable, Draggable } from "@hello-pangea/dnd";
 import { Card, CardContent, CardHeader } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -21,9 +22,8 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { Plus } from "lucide-react";
+import { Plus, GripVertical } from "lucide-react";
 
-// Define our standard columns
 const COLUMNS = [
   { id: "TODO", title: "To Do" },
   { id: "IN_PROGRESS", title: "In Progress" },
@@ -33,20 +33,24 @@ const COLUMNS = [
 
 export default function ProjectBoard() {
   const { projectId } = useParams();
-  const { tasks, fetchTasks, createTask, isLoading } = useTaskStore();
+  const {
+    tasks,
+    fetchTasks,
+    createTask,
+    reorderTask,
+    setLocalTasks,
+    isLoading,
+  } = useTaskStore();
   const { projects } = useWorkspaceStore();
 
   const [isNewTaskModalOpen, setIsNewTaskModalOpen] = useState(false);
   const [newTaskTitle, setNewTaskTitle] = useState("");
   const [newTaskPriority, setNewTaskPriority] = useState("MEDIUM");
 
-  // Find the current project details so we can show the name
   const currentProject = projects.find((p) => p.id === projectId);
 
   useEffect(() => {
-    if (projectId) {
-      fetchTasks(projectId);
-    }
+    if (projectId) fetchTasks(projectId);
   }, [projectId, fetchTasks]);
 
   const handleCreateTask = async (e) => {
@@ -57,7 +61,6 @@ export default function ProjectBoard() {
       priority: newTaskPriority,
       status: "TODO",
     });
-
     if (success) {
       setIsNewTaskModalOpen(false);
       setNewTaskTitle("");
@@ -66,7 +69,7 @@ export default function ProjectBoard() {
 
   const getPriorityColor = (priority) => {
     switch (priority) {
-      case "URGENT":
+      case "CRITICAL":
         return "bg-red-100 text-red-700";
       case "HIGH":
         return "bg-orange-100 text-orange-700";
@@ -79,14 +82,77 @@ export default function ProjectBoard() {
     }
   };
 
-  if (isLoading && tasks.length === 0) {
+  // Handling the drop event
+  const onDragEnd = (result) => {
+    const { destination, source, draggableId } = result;
+
+    // Dropped outside the board
+    if (!destination) return;
+
+    // Dropped in the exact same spot
+    if (
+      destination.droppableId === source.droppableId &&
+      destination.index === source.index
+    )
+      return;
+
+    const originalTasks = [...tasks];
+    const sourceTasks = tasks
+      .filter((t) => t.status === source.droppableId)
+      .sort((a, b) => a.listOrder - b.listOrder);
+    const destTasks =
+      source.droppableId === destination.droppableId
+        ? sourceTasks
+        : tasks
+            .filter((t) => t.status === destination.droppableId)
+            .sort((a, b) => a.listOrder - b.listOrder);
+
+    // Remove the dragged task from the source list
+    const [draggedTask] = sourceTasks.splice(source.index, 1);
+
+    // Update its status to the new column
+    draggedTask.status = destination.droppableId;
+
+    // Insert it into the destination list
+    destTasks.splice(destination.index, 0, draggedTask);
+
+    // Reconstruct the full tasks array for the UI
+    const unchangedTasks = tasks.filter(
+      (t) =>
+        t.status !== source.droppableId && t.status !== destination.droppableId,
+    );
+    const newLocalTasks =
+      source.droppableId === destination.droppableId
+        ? [...unchangedTasks, ...sourceTasks]
+        : [...unchangedTasks, ...sourceTasks, ...destTasks];
+
+    // Instantly update the UI
+    setLocalTasks(newLocalTasks);
+
+    // 3. Figure out the neighboring tasks for the backend math
+    const prevTask =
+      destination.index > 0 ? destTasks[destination.index - 1] : null;
+    const nextTask =
+      destination.index < destTasks.length - 1
+        ? destTasks[destination.index + 1]
+        : null;
+
+    // 4. Fire the background API call
+    reorderTask(
+      draggableId,
+      destination.droppableId,
+      prevTask?.id,
+      nextTask?.id,
+      originalTasks,
+    );
+  };
+
+  if (isLoading && tasks.length === 0)
     return <div className="p-8 text-slate-500">Loading board...</div>;
-  }
 
   return (
-    <div className="flex h-full flex-col space-y-6">
-      {/* Board Header */}
-      <div className="flex items-center justify-between">
+    <div className="flex h-full flex-col space-y-6 overflow-hidden">
+      <div className="flex items-center justify-between shrink-0">
         <div>
           <div className="text-sm font-medium text-slate-500 mb-1">
             Projects / {currentProject?.key || "Board"}
@@ -103,6 +169,7 @@ export default function ProjectBoard() {
             </Button>
           </DialogTrigger>
           <DialogContent>
+            {/* Same form as before */}
             <DialogHeader>
               <DialogTitle>Create New Task</DialogTitle>
             </DialogHeader>
@@ -130,7 +197,7 @@ export default function ProjectBoard() {
                     <SelectItem value="LOW">Low</SelectItem>
                     <SelectItem value="MEDIUM">Medium</SelectItem>
                     <SelectItem value="HIGH">High</SelectItem>
-                    <SelectItem value="URGENT">Urgent</SelectItem>
+                    <SelectItem value="CRITICAL">Critical</SelectItem>
                   </SelectContent>
                 </Select>
               </div>
@@ -142,53 +209,83 @@ export default function ProjectBoard() {
         </Dialog>
       </div>
 
-      {/* Kanban Columns */}
-      <div className="flex flex-1 gap-6 overflow-x-auto pb-4">
-        {COLUMNS.map((column) => (
-          <div
-            key={column.id}
-            className="flex w-80 flex-shrink-0 flex-col rounded-xl bg-slate-100/80 p-3"
-          >
-            <h3 className="mb-3 px-1 text-sm font-semibold text-slate-600 uppercase tracking-wider flex justify-between">
-              {column.title}
-              <span className="bg-slate-200 text-slate-600 rounded-full px-2 py-0.5 text-xs">
-                {tasks.filter((t) => t.status === column.id).length}
-              </span>
-            </h3>
+      <DragDropContext onDragEnd={onDragEnd}>
+        <div className="flex flex-1 gap-6 overflow-x-auto pb-4 items-start">
+          {COLUMNS.map((column) => {
+            // Sort tasks by our backend float value before rendering
+            const columnTasks = tasks
+              .filter((t) => t.status === column.id)
+              .sort((a, b) => a.listOrder - b.listOrder);
 
-            <div className="flex flex-1 flex-col gap-3 overflow-y-auto">
-              {tasks
-                .filter((task) => task.status === column.id)
-                .map((task) => (
-                  <Card
-                    key={task.id}
-                    className="cursor-grab active:cursor-grabbing hover:border-blue-300 transition-colors"
-                  >
-                    <CardHeader className="p-3 pb-0">
-                      <p className="text-sm font-medium text-slate-900 leading-snug">
-                        {task.title}
-                      </p>
-                    </CardHeader>
-                    <CardContent className="p-3 pt-3 flex items-center justify-between">
-                      <Badge
-                        variant="secondary"
-                        className="font-mono text-xs bg-slate-100 text-slate-600 hover:bg-slate-100"
-                      >
-                        {task.key}
-                      </Badge>
-                      <Badge
-                        variant="outline"
-                        className={`border-none ${getPriorityColor(task.priority)} text-[10px] px-1.5 py-0`}
-                      >
-                        {task.priority}
-                      </Badge>
-                    </CardContent>
-                  </Card>
-                ))}
-            </div>
-          </div>
-        ))}
-      </div>
+            return (
+              <div
+                key={column.id}
+                className="flex w-80 shrink-0 flex-col rounded-xl bg-slate-100/80 p-3 max-h-full"
+              >
+                <h3 className="mb-3 px-1 text-sm font-semibold text-slate-600 uppercase tracking-wider flex justify-between">
+                  {column.title}
+                  <span className="bg-slate-200 text-slate-600 rounded-full px-2 py-0.5 text-xs">
+                    {columnTasks.length}
+                  </span>
+                </h3>
+
+                <Droppable droppableId={column.id}>
+                  {(provided, snapshot) => (
+                    <div
+                      {...provided.droppableProps}
+                      ref={provided.innerRef}
+                      className={`flex flex-1 flex-col gap-3 min-h-37.5 transition-colors rounded-lg ${snapshot.isDraggingOver ? "bg-slate-200/50" : ""}`}
+                    >
+                      {columnTasks.map((task, index) => (
+                        <Draggable
+                          key={task.id}
+                          draggableId={task.id}
+                          index={index}
+                        >
+                          {(provided, snapshot) => (
+                            <Card
+                              ref={provided.innerRef}
+                              {...provided.draggableProps}
+                              className={`transition-all ${snapshot.isDragging ? "shadow-lg ring-2 ring-blue-500/20 rotate-1" : "hover:border-blue-300"}`}
+                            >
+                              <CardHeader className="p-3 pb-0 flex flex-row items-start gap-2 space-y-0">
+                                <div
+                                  {...provided.dragHandleProps}
+                                  className="mt-0.5 text-slate-400 hover:text-slate-600 focus:outline-none"
+                                >
+                                  <GripVertical className="h-4 w-4" />
+                                </div>
+                                <p className="text-sm font-medium text-slate-900 leading-snug">
+                                  {task.title}
+                                </p>
+                              </CardHeader>
+                              <CardContent className="p-3 pt-3 flex items-center justify-between ml-6">
+                                <Badge
+                                  variant="secondary"
+                                  className="font-mono text-xs bg-slate-100 text-slate-600 hover:bg-slate-100"
+                                >
+                                  {task.key}
+                                </Badge>
+                                <Badge
+                                  variant="outline"
+                                  className={`border-none ${getPriorityColor(task.priority)} text-[10px] px-1.5 py-0`}
+                                >
+                                  {task.priority}
+                                </Badge>
+                              </CardContent>
+                            </Card>
+                          )}
+                        </Draggable>
+                      ))}
+                      {provided.placeholder}
+                    </div>
+                  )}
+                </Droppable>
+              </div>
+            );
+          })}
+        </div>
+      </DragDropContext>
     </div>
   );
 }
